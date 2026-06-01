@@ -1,0 +1,961 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>HexGrid Editor — Auto‑Save & Persistent Storage</title>
+    <link href="https://fonts.googleapis.com/css2?family=Space+Mono:wght@400;700&display=swap" rel="stylesheet">
+    <style>
+        * {
+            user-select: none;
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        :root {
+            --bg: #0d0f12;
+            --panel-bg: #1a1e24;
+            --panel-border: #2c343e;
+            --hex-fill: #1e2329;
+            --hex-stroke: #333c47;
+            --hex-ghost: #2a3440;
+            --accent: #00e5ff;
+            --accent-hover: #00b8cc;
+            --text-main: #e0e6ed;
+            --text-muted: #6b7c93;
+            --danger: #ff4757;
+            --danger-muted: #5e242b;
+        }
+
+        body {
+            margin: 0;
+            padding: 0;
+            background-color: var(--bg);
+            color: var(--text-main);
+            font-family: 'Space Mono', monospace;
+            overflow: hidden;
+            display: flex;
+            flex-direction: column;
+            height: 100vh;
+            touch-action: none;
+        }
+
+        .top-bar {
+            height: 50px;
+            background-color: var(--panel-bg);
+            border-bottom: 1px solid var(--panel-border);
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 0 1.2rem;
+            z-index: 10;
+            backdrop-filter: blur(4px);
+        }
+
+        .top-bar h1 {
+            font-size: 1rem;
+            margin: 0;
+            color: var(--accent);
+            text-transform: uppercase;
+            letter-spacing: 2px;
+        }
+
+        .controls {
+            display: flex;
+            gap: 0.6rem;
+            align-items: center;
+        }
+        .controls button, .controls label {
+            background: rgba(0,0,0,0.4);
+            color: var(--text-main);
+            border: 1px solid var(--panel-border);
+            padding: 0.4rem 0.9rem;
+            font-family: inherit;
+            font-size: 0.75rem;
+            cursor: pointer;
+            border-radius: 30px;
+            transition: all 0.2s;
+            display: inline-block;
+            backdrop-filter: blur(2px);
+        }
+        .controls button:hover, .controls label:hover {
+            border-color: var(--accent);
+            color: var(--accent);
+            background: rgba(0,229,255,0.1);
+        }
+        input[type="file"] { display: none; }
+
+        .canvas-container {
+            flex: 1;
+            position: relative;
+            cursor: grab;
+            overflow: hidden;
+        }
+        .canvas-container:active { cursor: grabbing; }
+
+        svg {
+            width: 100%;
+            height: 100%;
+            display: block;
+        }
+
+        .hex-group {
+            cursor: pointer;
+            transition: filter 0.1s;
+        }
+        .hex-group:hover .hex-polygon {
+            filter: brightness(1.2);
+            stroke: var(--accent);
+            stroke-width: 2.5;
+        }
+        .hex-polygon {
+            fill: var(--hex-fill);
+            stroke: var(--hex-stroke);
+            stroke-width: 2;
+            transition: stroke 0.15s, stroke-width 0.1s, fill 0.1s;
+        }
+        .hex-group.selected .hex-polygon {
+            stroke: var(--accent);
+            stroke-width: 4;
+            filter: drop-shadow(0 0 6px rgba(0,229,255,0.5));
+        }
+        .hex-label {
+            font-size: 12px;
+            fill: #f0f3f8;
+            text-anchor: middle;
+            pointer-events: none;
+            font-weight: 500;
+            text-shadow: 0 1px 1px black;
+        }
+        .hex-tags {
+            font-size: 18px;
+            text-anchor: middle;
+            pointer-events: none;
+            filter: drop-shadow(0 1px 1px rgba(0,0,0,0.5));
+        }
+
+        .ghost-group {
+            cursor: pointer;
+            opacity: 0.55;
+            transition: opacity 0.2s, transform 0.05s;
+        }
+        .ghost-group:hover {
+            opacity: 1;
+        }
+        .ghost-group .hex-polygon {
+            fill: transparent;
+            stroke: #4a5a6e;
+            stroke-dasharray: 5 4;
+        }
+        .ghost-group:hover .hex-polygon {
+            stroke: var(--accent);
+            fill: rgba(0,229,255,0.08);
+        }
+        .ghost-plus {
+            fill: #b0c4de;
+            font-size: 24px;
+            text-anchor: middle;
+            dominant-baseline: central;
+            pointer-events: none;
+        }
+
+        /* Edit Panel */
+        .edit-panel {
+            position: fixed;
+            background: rgba(26,30,36,0.96);
+            backdrop-filter: blur(20px);
+            border: 1px solid var(--panel-border);
+            padding: 1.5rem;
+            z-index: 20;
+            transition: transform 0.3s cubic-bezier(0.2, 0.9, 0.4, 1.1);
+            display: flex;
+            flex-direction: column;
+            gap: 1.2rem;
+            box-shadow: 0 -8px 30px rgba(0,0,0,0.6);
+        }
+
+        .edit-panel {
+            bottom: 0;
+            left: 0;
+            right: 0;
+            border-radius: 24px 24px 0 0;
+            transform: translateY(100%);
+        }
+        .edit-panel.active { transform: translateY(0); }
+
+        @media (min-width: 640px) {
+            .edit-panel {
+                top: 50px;
+                bottom: 0;
+                right: 0;
+                left: auto;
+                width: 340px;
+                border-radius: 20px 0 0 0;
+                border-left: 1px solid var(--panel-border);
+                transform: translateX(100%);
+            }
+            .edit-panel.active { transform: translateX(0); }
+        }
+
+        .panel-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+        .panel-header h2 { margin: 0; font-size: 1.1rem; color: var(--accent); letter-spacing: -0.3px; }
+        .close-btn {
+            background: transparent; border: none; color: var(--text-muted);
+            font-size: 1.7rem; cursor: pointer; line-height: 1; padding: 0;
+        }
+        .close-btn:hover { color: var(--text-main); }
+
+        .field { display: flex; flex-direction: column; gap: 0.4rem; }
+        .field label { font-size: 0.7rem; color: var(--accent); text-transform: uppercase; letter-spacing: 1px; font-weight: bold; }
+        
+        .field input[type="text"] {
+            background: #0b0e12;
+            color: var(--text-main);
+            border: 1px solid var(--panel-border);
+            border-radius: 12px;
+            padding: 0.7rem;
+            font-family: inherit;
+            font-size: 0.85rem;
+        }
+        .field input[type="text"]:focus { outline: none; border-color: var(--accent); }
+
+        .field input[type="color"] {
+            width: 100%;
+            height: 46px;
+            border-radius: 14px;
+            cursor: pointer;
+            background: #0b0e12;
+            border: 1px solid var(--panel-border);
+            padding: 4px;
+        }
+
+        .tags-container {
+            display: flex;
+            gap: 0.8rem;
+            justify-content: space-between;
+        }
+        .tag-slot {
+            flex: 1;
+            aspect-ratio: 1;
+            background: #0b0e12;
+            border: 1px solid var(--panel-border);
+            border-radius: 16px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 1.7rem;
+            cursor: pointer;
+            color: #8e9eae;
+            transition: 0.1s;
+        }
+        .tag-slot:hover {
+            border-color: var(--accent);
+            background: #141a22;
+            transform: scale(0.97);
+        }
+
+        .btn-delete {
+            background: rgba(255,71,87,0.12);
+            color: #ff8f9a;
+            border: 1px solid var(--danger);
+            padding: 0.8rem;
+            border-radius: 40px;
+            cursor: pointer;
+            font-weight: bold;
+            transition: 0.2s;
+            margin-top: 0.3rem;
+        }
+        .btn-delete:hover:not(:disabled) {
+            background: var(--danger);
+            color: white;
+            border-color: white;
+        }
+        .btn-delete:disabled {
+            opacity: 0.4;
+            cursor: not-allowed;
+        }
+        .tooltip-wrapper[data-tooltip]:hover::after {
+            content: attr(data-tooltip);
+            position: absolute;
+            bottom: 110%;
+            left: 50%;
+            transform: translateX(-50%);
+            background: #000c;
+            color: white;
+            font-size: 0.7rem;
+            padding: 0.2rem 0.6rem;
+            border-radius: 20px;
+            white-space: nowrap;
+        }
+
+        .emoji-picker {
+            position: fixed;
+            background: rgba(26,30,36,0.98);
+            backdrop-filter: blur(24px);
+            border: 1px solid #3a4452;
+            border-radius: 28px;
+            width: 290px;
+            max-height: 380px;
+            display: flex;
+            flex-direction: column;
+            box-shadow: 0 20px 35px rgba(0,0,0,0.5);
+            z-index: 30;
+            opacity: 0;
+            pointer-events: none;
+            transition: opacity 0.12s;
+        }
+        .emoji-picker.active { opacity: 1; pointer-events: auto; }
+        .ep-categories {
+            display: flex;
+            overflow-x: auto;
+            padding: 0.7rem;
+            gap: 0.5rem;
+            border-bottom: 1px solid #2c3440;
+        }
+        .ep-cat-btn {
+            background: none;
+            border: none;
+            font-size: 1.3rem;
+            cursor: pointer;
+            opacity: 0.5;
+            border-radius: 40px;
+            padding: 0.2rem 0.7rem;
+        }
+        .ep-cat-btn.active, .ep-cat-btn:hover { opacity: 1; background: #2f3845; }
+        .ep-grid {
+            display: grid;
+            grid-template-columns: repeat(6, 1fr);
+            gap: 0.3rem;
+            padding: 0.8rem;
+            overflow-y: auto;
+            max-height: 300px;
+        }
+        .ep-emoji {
+            background: none;
+            border: none;
+            font-size: 1.6rem;
+            cursor: pointer;
+            border-radius: 14px;
+            padding: 0.2rem;
+        }
+        .ep-emoji:hover { background: #2a3340; transform: scale(1.1); }
+        .ep-grid-title {
+            grid-column: 1 / -1;
+            font-size: 0.65rem;
+            color: var(--accent);
+            margin-top: 0.6rem;
+            letter-spacing: 1px;
+        }
+
+        /* Fallback text import */
+        .import-textarea {
+            position: fixed;
+            bottom: 20px;
+            right: 20px;
+            z-index: 25;
+            background: var(--panel-bg);
+            border-radius: 16px;
+            padding: 0.5rem;
+            box-shadow: 0 4px 15px black;
+            display: none;
+            flex-direction: column;
+            gap: 0.5rem;
+            width: 260px;
+        }
+        .import-textarea.active {
+            display: flex;
+        }
+        .import-textarea textarea {
+            background: #0b0e12;
+            color: white;
+            border: 1px solid var(--accent);
+            border-radius: 12px;
+            padding: 0.5rem;
+            font-size: 0.7rem;
+            font-family: monospace;
+            height: 120px;
+        }
+        .import-textarea button {
+            background: var(--accent);
+            border: none;
+            border-radius: 30px;
+            padding: 0.3rem;
+            font-weight: bold;
+        }
+        .toggle-import-btn {
+            position: fixed;
+            bottom: 20px;
+            right: 20px;
+            background: #2a3440;
+            border: none;
+            border-radius: 40px;
+            padding: 0.5rem 1rem;
+            color: white;
+            font-size: 0.7rem;
+            z-index: 25;
+            cursor: pointer;
+            font-family: monospace;
+        }
+        @media (min-width: 640px) {
+            .toggle-import-btn { bottom: 30px; right: 30px; }
+        }
+    </style>
+</head>
+<body>
+
+<div class="top-bar">
+    <h1>💾 HEX·GRID | AUTO‑SAVE</h1>
+    <div class="controls">
+        <button id="btn-save">📁 EXPORT JSON</button>
+        <label for="input-load">📂 IMPORT FILE</label>
+        <input type="file" id="input-load" accept=".json,application/json,text/plain">
+        <button id="toggle-import-text" class="toggle-import-btn" style="position: static; margin-left: 0; padding: 0.3rem 0.7rem;">📋 PASTE</button>
+    </div>
+</div>
+
+<div class="canvas-container" id="viewport-container">
+    <svg id="canvas">
+        <g id="viewport-transform">
+            <g id="grid-layer"></g>
+        </g>
+    </svg>
+</div>
+
+<div class="edit-panel" id="edit-panel">
+    <div class="panel-header">
+        <h2>✎ EDIT <span id="coord-display">0,0</span></h2>
+        <button class="close-btn" id="btn-close-panel">&times;</button>
+    </div>
+    <div class="field">
+        <label>🎨 COLOR</label>
+        <input type="color" id="hex-color" value="#1e2329">
+    </div>
+    <div class="field">
+        <label>🏷️ LABEL</label>
+        <input type="text" id="hex-label" placeholder="name" maxlength="20">
+    </div>
+    <div class="field">
+        <label>🔖 TAGS (emoji)</label>
+        <div class="tags-container">
+            <div class="tag-slot" data-slot="0">＋</div>
+            <div class="tag-slot" data-slot="1">＋</div>
+            <div class="tag-slot" data-slot="2">＋</div>
+        </div>
+    </div>
+    <div class="tooltip-wrapper" id="delete-tooltip" data-tooltip="">
+        <button class="btn-delete" id="btn-delete">🗑️ DELETE HEX</button>
+    </div>
+</div>
+
+<div class="emoji-picker" id="emoji-picker">
+    <div class="ep-categories" id="ep-categories"></div>
+    <div class="ep-grid" id="ep-grid"></div>
+</div>
+
+<!-- fallback manual JSON import -->
+<div id="import-textarea" class="import-textarea">
+    <textarea id="json-paste" placeholder="Paste your JSON map data here..."></textarea>
+    <button id="apply-paste">✅ Apply & Replace</button>
+    <button id="close-paste">✖ Cancel</button>
+</div>
+
+<script>
+    // --------------------- HEX GEOMETRY ---------------------
+    const HEX_SIZE = 50;
+    const HEX_POINTS = (() => {
+        const pts = [];
+        for (let i = 0; i < 6; i++) {
+            const angle = (60 * i) * Math.PI / 180;
+            pts.push(`${HEX_SIZE * Math.cos(angle)},${HEX_SIZE * Math.sin(angle)}`);
+        }
+        return pts.join(' ');
+    })();
+    const DIRECTIONS = [[1,0],[1,-1],[0,-1],[-1,0],[-1,1],[0,1]];
+    
+    function axialToPixel(q, r) {
+        const x = HEX_SIZE * (3/2 * q);
+        const y = HEX_SIZE * (Math.sqrt(3)/2 * q + Math.sqrt(3) * r);
+        return { x, y };
+    }
+    
+    // --------------------- STATE & LOCALSTORAGE ---------------------
+    let hexMap = new Map();          // key "q,r" -> {q,r,color,label,tags}
+    let activeCell = { q: null, r: null };
+    let activeTagSlotIndex = null;
+    let suppressFormUpdate = false;
+    
+    const STORAGE_KEY = "hexgrid_autosave";
+    
+    // Persist current hexMap to localStorage
+    function persistToLocalStorage() {
+        try {
+            const data = Array.from(hexMap.values());
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+        } catch(e) { console.warn("localStorage write failed", e); }
+    }
+    
+    // Load initial state from localStorage (if exists), otherwise default
+    function loadFromLocalStorage() {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (!raw) return false;
+        try {
+            const parsed = JSON.parse(raw);
+            if (!Array.isArray(parsed)) throw new Error("invalid format");
+            hexMap.clear();
+            for (const h of parsed) {
+                addHexInternal(h.q, h.r, h.color || '#1e2329', h.label || '', h.tags || ['','','']);
+            }
+            return hexMap.size > 0;
+        } catch(e) {
+            console.warn("Failed to load from localStorage", e);
+            return false;
+        }
+    }
+    
+    // Internal add without auto-persist (used during bulk load)
+    function addHexInternal(q, r, color = '#1e2329', label = '', tags = ['', '', '']) {
+        const key = `${q},${r}`;
+        if (hexMap.has(key)) return false;
+        hexMap.set(key, { q, r, color, label: label || '', tags: [...tags] });
+        return true;
+    }
+    
+    // Public add with auto-save
+    function addHex(q, r, color = '#1e2329', label = '', tags = ['', '', '']) {
+        const success = addHexInternal(q, r, color, label, tags);
+        if (success) persistToLocalStorage();
+        return success;
+    }
+    
+    function updateHex(q, r, updates) {
+        const key = `${q},${r}`;
+        const hex = hexMap.get(key);
+        if (!hex) return false;
+        if (updates.color !== undefined) hex.color = updates.color;
+        if (updates.label !== undefined) hex.label = updates.label;
+        if (updates.tags !== undefined) hex.tags = [...updates.tags];
+        persistToLocalStorage();
+        return true;
+    }
+    
+    function removeHex(q, r) {
+        const key = `${q},${r}`;
+        if (!hexMap.has(key)) return false;
+        hexMap.delete(key);
+        if (activeCell.q === q && activeCell.r === r) closeEditPanel();
+        persistToLocalStorage();
+        renderGrid();
+        return true;
+    }
+    
+    // Replace whole map (used by file load / paste) and persist
+    function replaceMapWithData(dataArray) {
+        hexMap.clear();
+        for (const h of dataArray) {
+            addHexInternal(h.q, h.r, h.color || '#1e2329', h.label || '', h.tags || ['','','']);
+        }
+        if (hexMap.size === 0) addHexInternal(0, 0);
+        persistToLocalStorage();
+        closeEditPanel();
+        renderGrid();
+    }
+    
+    // connectivity guard (BFS) — prevents splitting the grid
+    function wouldSplitGrid(q, r) {
+        if (hexMap.size <= 1) return false;
+        const remainingKeys = new Set(hexMap.keys());
+        const targetKey = `${q},${r}`;
+        if (!remainingKeys.has(targetKey)) return false;
+        remainingKeys.delete(targetKey);
+        if (remainingKeys.size === 0) return false;
+        const startKey = remainingKeys.values().next().value;
+        const visited = new Set([startKey]);
+        const queue = [startKey];
+        while (queue.length) {
+            const curr = queue.shift();
+            const [cq, cr] = curr.split(',').map(Number);
+            for (const [dq, dr] of DIRECTIONS) {
+                const neighborKey = `${cq + dq},${cr + dr}`;
+                if (remainingKeys.has(neighborKey) && !visited.has(neighborKey)) {
+                    visited.add(neighborKey);
+                    queue.push(neighborKey);
+                }
+            }
+        }
+        return visited.size !== remainingKeys.size;
+    }
+    
+    // get all empty neighbor positions (ghosts)
+    function getGhostPositions() {
+        const ghosts = new Set();
+        for (const hex of hexMap.values()) {
+            for (const [dq, dr] of DIRECTIONS) {
+                const nq = hex.q + dq, nr = hex.r + dr;
+                const nKey = `${nq},${nr}`;
+                if (!hexMap.has(nKey)) ghosts.add(nKey);
+            }
+        }
+        return ghosts;
+    }
+    
+    // viewport transform
+    let viewTransform = { x: window.innerWidth / 2, y: window.innerHeight / 2, scale: 1 };
+    
+    // DOM elements
+    const gridLayer = document.getElementById('grid-layer');
+    const viewportGroup = document.getElementById('viewport-transform');
+    const container = document.getElementById('viewport-container');
+    const editPanel = document.getElementById('edit-panel');
+    const emojiPicker = document.getElementById('emoji-picker');
+    const colorInput = document.getElementById('hex-color');
+    const labelInput = document.getElementById('hex-label');
+    const tagSlots = document.querySelectorAll('.tag-slot');
+    const deleteBtn = document.getElementById('btn-delete');
+    const coordSpan = document.getElementById('coord-display');
+    const tooltipSpan = document.getElementById('delete-tooltip');
+    
+    // --------------------- RENDERING (with data attributes) ---------------------
+    function renderGrid() {
+        gridLayer.innerHTML = '';
+        
+        // Ghosts (addable cells)
+        const ghosts = getGhostPositions();
+        for (const ghostKey of ghosts) {
+            const [q, r] = ghostKey.split(',').map(Number);
+            const { x, y } = axialToPixel(q, r);
+            const group = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+            group.setAttribute('class', 'ghost-group');
+            group.setAttribute('transform', `translate(${x}, ${y})`);
+            group.innerHTML = `<polygon class="hex-polygon" points="${HEX_POINTS}" /><text class="ghost-plus" y="2">＋</text>`;
+            group.addEventListener('pointerdown', (e) => {
+                e.stopPropagation();
+                addHex(q, r);
+                renderGrid();
+                openEditPanel(q, r);
+            });
+            gridLayer.appendChild(group);
+        }
+        
+        // Real hexes
+        for (const [key, hex] of hexMap.entries()) {
+            const { x, y } = axialToPixel(hex.q, hex.r);
+            const isSelected = (activeCell.q === hex.q && activeCell.r === hex.r);
+            const group = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+            group.setAttribute('class', `hex-group ${isSelected ? 'selected' : ''}`);
+            group.setAttribute('transform', `translate(${x}, ${y})`);
+            group.setAttribute('data-q', hex.q);
+            group.setAttribute('data-r', hex.r);
+            
+            const inner = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+            const polygon = document.createElementNS('http://www.w3.org/2000/svg', 'polygon');
+            polygon.setAttribute('class', 'hex-polygon');
+            polygon.setAttribute('points', HEX_POINTS);
+            polygon.style.fill = hex.color;
+            inner.appendChild(polygon);
+            
+            if (hex.label && hex.label.trim() !== '') {
+                const labelText = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+                labelText.setAttribute('class', 'hex-label');
+                labelText.setAttribute('y', '-12');
+                labelText.textContent = hex.label.slice(0, 16);
+                inner.appendChild(labelText);
+            }
+            
+            const activeTags = hex.tags.filter(t => t && t.trim() !== '');
+            if (activeTags.length) {
+                const tagText = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+                tagText.setAttribute('class', 'hex-tags');
+                tagText.setAttribute('y', '18');
+                tagText.textContent = activeTags.join('');
+                inner.appendChild(tagText);
+            }
+            
+            group.appendChild(inner);
+            group.addEventListener('pointerdown', (e) => {
+                e.stopPropagation();
+                const qVal = parseInt(group.getAttribute('data-q'), 10);
+                const rVal = parseInt(group.getAttribute('data-r'), 10);
+                if (!isNaN(qVal) && !isNaN(rVal)) openEditPanel(qVal, rVal);
+            });
+            gridLayer.appendChild(group);
+        }
+    }
+    
+    // --------------------- EDIT PANEL LOGIC ---------------------
+    function openEditPanel(q, r) {
+        const hex = hexMap.get(`${q},${r}`);
+        if (!hex) return;
+        activeCell.q = q;
+        activeCell.r = r;
+        coordSpan.textContent = `${q},${r}`;
+        
+        suppressFormUpdate = true;
+        colorInput.value = hex.color;
+        labelInput.value = hex.label || '';
+        suppressFormUpdate = false;
+        
+        tagSlots.forEach((slot, idx) => {
+            const tagVal = hex.tags[idx];
+            slot.textContent = (tagVal && tagVal !== '') ? tagVal : '＋';
+        });
+        
+        const deleteForbidden = wouldSplitGrid(q, r);
+        deleteBtn.disabled = deleteForbidden;
+        tooltipSpan.setAttribute('data-tooltip', deleteForbidden ? '⛔ would split grid' : '🗑️ remove cell');
+        
+        editPanel.classList.add('active');
+        renderGrid();
+    }
+    
+    function closeEditPanel() {
+        activeCell.q = null;
+        activeCell.r = null;
+        editPanel.classList.remove('active');
+        closeEmojiPicker();
+        renderGrid();
+    }
+    
+    // --------------------- UI EVENT HANDLERS (with localStorage persist) ---------------------
+    function bindUI() {
+        document.getElementById('btn-close-panel').addEventListener('click', closeEditPanel);
+        
+        colorInput.addEventListener('input', (e) => {
+            if (suppressFormUpdate) return;
+            if (activeCell.q !== null && activeCell.r !== null) {
+                const hex = hexMap.get(`${activeCell.q},${activeCell.r}`);
+                if (hex) { hex.color = e.target.value; persistToLocalStorage(); renderGrid(); }
+            }
+        });
+        
+        labelInput.addEventListener('input', (e) => {
+            if (activeCell.q !== null && activeCell.r !== null) {
+                const hex = hexMap.get(`${activeCell.q},${activeCell.r}`);
+                if (hex) { hex.label = e.target.value; persistToLocalStorage(); renderGrid(); }
+            }
+        });
+        
+        tagSlots.forEach((slot, idx) => {
+            slot.addEventListener('click', (e) => {
+                e.stopPropagation();
+                if (activeCell.q !== null && activeCell.r !== null) openEmojiPicker(slot, idx);
+            });
+        });
+        
+        deleteBtn.addEventListener('click', () => {
+            if (activeCell.q !== null && activeCell.r !== null && !deleteBtn.disabled) {
+                removeHex(activeCell.q, activeCell.r);
+                if (hexMap.size === 0) { addHex(0, 0); renderGrid(); closeEditPanel(); }
+                else renderGrid();
+            }
+        });
+        
+        // EXPORT JSON (does not interfere with auto-save)
+        document.getElementById('btn-save').addEventListener('click', () => {
+            const data = Array.from(hexMap.values());
+            const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `hexgrid_${Date.now()}.json`;
+            a.click();
+            URL.revokeObjectURL(url);
+        });
+        
+        // IMPORT FILE (replaces grid + auto-save)
+        const fileInput = document.getElementById('input-load');
+        fileInput.addEventListener('change', (e) => {
+            const file = e.target.files[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = (ev) => {
+                try {
+                    const loaded = JSON.parse(ev.target.result);
+                    if (!Array.isArray(loaded)) throw new Error();
+                    replaceMapWithData(loaded);
+                } catch (err) {
+                    alert('Invalid JSON file.');
+                }
+            };
+            reader.readAsText(file);
+            fileInput.value = '';
+        });
+        
+        // PASTE IMPORT
+        const importDiv = document.getElementById('import-textarea');
+        const toggleBtn = document.getElementById('toggle-import-text');
+        const closePaste = document.getElementById('close-paste');
+        const applyPaste = document.getElementById('apply-paste');
+        const pasteArea = document.getElementById('json-paste');
+        
+        toggleBtn.addEventListener('click', () => {
+            importDiv.classList.toggle('active');
+            if (importDiv.classList.contains('active')) pasteArea.value = '';
+        });
+        closePaste.addEventListener('click', () => importDiv.classList.remove('active'));
+        applyPaste.addEventListener('click', () => {
+            const raw = pasteArea.value.trim();
+            if (!raw) { alert('Paste JSON content first'); return; }
+            try {
+                const parsed = JSON.parse(raw);
+                if (!Array.isArray(parsed)) throw new Error('Root must be an array of hexes');
+                replaceMapWithData(parsed);
+                importDiv.classList.remove('active');
+            } catch(e) {
+                alert('Invalid JSON: ' + e.message);
+            }
+        });
+    }
+    
+    // --------------------- EMOJI PICKER (with persist) ---------------------
+    const EMOJI_LIB = {
+        "😀 Smileys": ["😀","😂","😇","🥳","😎","🤓","😭","😱","🤖","👾","💀","🎃"],
+        "👋 Gestures": ["👍","👎","👏","🙌","🤝","🙏","💪","🦾","✌️","🖖"],
+        "🌿 Nature": ["🐶","🐱","🦊","🐼","🦁","🐸","🌸","🌲","🔥","✨","☀️","🌙","⭐","❄️"],
+        "🍕 Food": ["🍎","🍕","🍔","🌮","🍣","☕","🍩","🍺","🧃","🍪"],
+        "⚔️ Items": ["⚡","💎","🔮","🗡️","🛡️","🏹","🧪","🔧","💣","🗝️","💰","🏆"],
+        "🚀 Travel": ["🚗","✈️","🚀","🛸","⛵","🏰","🌋","🗺️","🧭","🏝️"],
+        "🔣 Symbols": ["❤️","💔","⚠️","✅","❌","💯","♻️","🔴","🟢","🔵","⚜️"]
+    };
+    
+    function buildEmojiPickerUI() {
+        const catContainer = document.getElementById('ep-categories');
+        const gridContainer = document.getElementById('ep-grid');
+        let isFirst = true;
+        for (const [category, emojis] of Object.entries(EMOJI_LIB)) {
+            const catId = category.replace(/\W/g, '');
+            const titleDiv = document.createElement('div');
+            titleDiv.className = 'ep-grid-title';
+            titleDiv.textContent = category;
+            titleDiv.id = `ep-${catId}`;
+            gridContainer.appendChild(titleDiv);
+            emojis.forEach(emo => {
+                const btn = document.createElement('button');
+                btn.className = 'ep-emoji';
+                btn.textContent = emo;
+                btn.addEventListener('click', () => selectEmojiForActive(emo));
+                gridContainer.appendChild(btn);
+            });
+            const catBtn = document.createElement('button');
+            catBtn.className = `ep-cat-btn ${isFirst ? 'active' : ''}`;
+            catBtn.textContent = category.slice(0, 2);
+            catBtn.title = category;
+            catBtn.addEventListener('click', () => {
+                document.querySelectorAll('.ep-cat-btn').forEach(b => b.classList.remove('active'));
+                catBtn.classList.add('active');
+                document.getElementById(`ep-${catId}`).scrollIntoView({ behavior: 'smooth', block: 'start' });
+            });
+            catContainer.appendChild(catBtn);
+            isFirst = false;
+        }
+        emojiPicker.addEventListener('pointerdown', e => e.stopPropagation());
+    }
+    
+    function openEmojiPicker(slotElement, slotIdx) {
+        if (activeCell.q === null) return;
+        activeTagSlotIndex = slotIdx;
+        const rect = slotElement.getBoundingClientRect();
+        let top = rect.top - 360;
+        let left = rect.left;
+        if (top < 8) top = rect.bottom + 8;
+        if (left + 280 > window.innerWidth) left = window.innerWidth - 290;
+        emojiPicker.style.top = `${top}px`;
+        emojiPicker.style.left = `${left}px`;
+        emojiPicker.classList.add('active');
+    }
+    
+    function closeEmojiPicker() {
+        emojiPicker.classList.remove('active');
+        activeTagSlotIndex = null;
+    }
+    
+    function selectEmojiForActive(emoji) {
+        if (activeCell.q !== null && activeCell.r !== null && activeTagSlotIndex !== undefined) {
+            const hex = hexMap.get(`${activeCell.q},${activeCell.r}`);
+            if (hex) {
+                const newTags = [...hex.tags];
+                newTags[activeTagSlotIndex] = (newTags[activeTagSlotIndex] === emoji) ? '' : emoji;
+                hex.tags = newTags;
+                persistToLocalStorage();
+                tagSlots[activeTagSlotIndex].textContent = hex.tags[activeTagSlotIndex] || '＋';
+                renderGrid();
+            }
+        }
+        closeEmojiPicker();
+    }
+    
+    window.addEventListener('pointerdown', (e) => {
+        if (!emojiPicker.contains(e.target) && !e.target.classList?.contains?.('tag-slot')) closeEmojiPicker();
+    });
+    
+    // --------------------- PAN & ZOOM ---------------------
+    function updateViewTransform() {
+        viewportGroup.setAttribute('transform', `matrix(${viewTransform.scale}, 0, 0, ${viewTransform.scale}, ${viewTransform.x}, ${viewTransform.y})`);
+    }
+    
+    function initPanZoom() {
+        let panning = false, startPanX, startPanY;
+        container.addEventListener('pointerdown', (e) => {
+            if (e.target.closest('.hex-group') || e.target.closest('.ghost-group')) return;
+            panning = true;
+            startPanX = e.clientX - viewTransform.x;
+            startPanY = e.clientY - viewTransform.y;
+            closeEditPanel();
+        });
+        window.addEventListener('pointermove', (e) => {
+            if (!panning) return;
+            viewTransform.x = e.clientX - startPanX;
+            viewTransform.y = e.clientY - startPanY;
+            updateViewTransform();
+        });
+        window.addEventListener('pointerup', () => { panning = false; });
+        container.addEventListener('wheel', (e) => {
+            e.preventDefault();
+            const delta = -e.deltaY * 0.002;
+            const newScale = Math.min(3, Math.max(0.3, viewTransform.scale * (1 + delta)));
+            const rect = container.getBoundingClientRect();
+            const mx = e.clientX - rect.left;
+            const my = e.clientY - rect.top;
+            viewTransform.x = mx - (mx - viewTransform.x) * (newScale / viewTransform.scale);
+            viewTransform.y = my - (my - viewTransform.y) * (newScale / viewTransform.scale);
+            viewTransform.scale = newScale;
+            updateViewTransform();
+        }, { passive: false });
+        
+        let pinchDist = null, pinchScale = 1;
+        container.addEventListener('touchstart', (e) => {
+            if (e.touches.length === 2) {
+                pinchDist = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+                pinchScale = viewTransform.scale;
+            }
+        });
+        container.addEventListener('touchmove', (e) => {
+            if (e.touches.length === 2 && pinchDist) {
+                e.preventDefault();
+                const dist = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+                viewTransform.scale = Math.min(3, Math.max(0.3, pinchScale * (dist / pinchDist)));
+                updateViewTransform();
+            }
+        });
+    }
+    
+    // --------------------- INITIALIZATION (load from localStorage or default) ---------------------
+    function init() {
+        const loaded = loadFromLocalStorage();
+        if (!loaded || hexMap.size === 0) {
+            addHexInternal(0, 0);
+            persistToLocalStorage();
+        }
+        renderGrid();
+        bindUI();
+        buildEmojiPickerUI();
+        initPanZoom();
+        updateViewTransform();
+    }
+    
+    init();
+</script>
+</body>
+</html>
